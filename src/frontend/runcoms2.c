@@ -116,13 +116,13 @@ com_resume(wordlist *wl)
 #if defined(__MINGW32__) || defined(_MSC_VER)
         /* ask if binary or ASCII, open file with w or wb   hvogt 15.3.2000 */
         else if (ascii) {
-            if ((rawfileFp = fopen(last_used_rawfile, "a")) == NULL) {
+            if ((rawfileFp = fopen(last_used_rawfile, "r+")) == NULL) {
                 perror(last_used_rawfile);
                 ft_setflag = FALSE;
                 return;
             }
         } else if (!ascii) {
-            if ((rawfileFp = fopen(last_used_rawfile, "ab")) == NULL) {
+            if ((rawfileFp = fopen(last_used_rawfile, "r+b")) == NULL) {
                 perror(last_used_rawfile);
                 ft_setflag = FALSE;
                 return;
@@ -130,12 +130,17 @@ com_resume(wordlist *wl)
         }
         /*---------------------------------------------------------------------------*/
 #else
-        else if (!(rawfileFp = fopen(last_used_rawfile, "a"))) {
+        else if (!(rawfileFp = fopen(last_used_rawfile, "r+"))) {
             perror(last_used_rawfile);
             ft_setflag = FALSE;
             return;
         }
 #endif
+        /* Opened for update, not to append: at the end of the run the
+           number of points is written into the header of the plot, and
+           in append mode it would land at the end of the file. */
+        if (rawfileFp != stdout)
+            fseek(rawfileFp, 0L, SEEK_END);
         rawfileBinary = !ascii;
     } else {
         rawfileFp = NULL;
