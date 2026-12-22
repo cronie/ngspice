@@ -22,6 +22,7 @@ typedef struct dataDesc {
     GENinstance *specFast;
     int refIndex;               /* The index of our ref vector. */
     struct dvec *vec;
+    int col;                    /* Its column in a row of the rawfile. */
 } dataDesc;
 
 

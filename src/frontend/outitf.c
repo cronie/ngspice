@@ -30,7 +30,11 @@ Modified: 2000 AlansFixes, 2013/2015 patch by Krzysztof Blaszkowski
 #include "runcoms.h"
 #include "plotting/graf.h"
 #include "../misc/misc_time.h"
+#ifdef XSPICE
+#include "ngspice/evt.h"
+#endif
 
+extern bool ft_batchmode;
 extern char *spice_analysis_get_name(int index);
 extern char *spice_analysis_get_description(int index);
 extern int EVTsetup_plot(CKTcircuit* ckt, char* plotname);
@@ -56,6 +60,9 @@ static void fileAddComplexValue(FILE *fp, bool bin, IFcomplex value);
 static void fileEndPoint(FILE *fp, bool bin);
 static void fileEnd(runDesc *run);
 static void plotInit(runDesc *run);
+static bool keepsPlot(runDesc *run);
+static bool keepsVector(runDesc *run, dataDesc *dd);
+static void keepPoint(runDesc *run);
 static void plotAddRealValue(dataDesc *desc, double value);
 static void plotAddComplexValue(dataDesc *desc, IFcomplex value);
 static void plotEnd(runDesc *run);
@@ -433,9 +440,12 @@ beginPlot(JOB *analysisPtr, CKTcircuit *circuitPtr, char *cktName, char *analNam
         run->writeOut = ft_getOutReq(&run->fp, &run->runPlot, &run->binary,
                                      run->type, run->name);
 
-        if (run->writeOut) {
+        if (run->writeOut)
             fileInit(run);
-        } else {
+
+        /* A run that writes to a rawfile gets a plot too if something
+           is evaluated on its data afterwards (see keepsPlot()). */
+        if (!run->writeOut || keepsPlot(run)) {
             plotInit(run);
             if (refName)
                 run->runPlot->pl_ndims = 1;
@@ -459,7 +469,9 @@ beginPlot(JOB *analysisPtr, CKTcircuit *circuitPtr, char *cktName, char *analNam
 #ifdef TCL_MODULE
     blt_init(run);
 #elif defined SHARED_MODULE
-    sh_vecinit(run);
+    /* The data callbacks read the vectors of a plot held in memory. */
+    if (!run->writeOut)
+        sh_vecinit(run);
 #endif
 
     startclock = clock();
@@ -772,6 +784,9 @@ OUTpData(runDesc *plotPtr, IFvalue *refValue, IFvalue *valuePtr)
 
         fileEndPoint(run->fp, run->binary);
 
+        if (run->runPlot)
+            keepPoint(run);
+
         /*  Check that the write to disk completed successfully, otherwise abort  */
 
         if (ferror(run->fp)) {
@@ -812,7 +827,8 @@ OUTpData(runDesc *plotPtr, IFvalue *refValue, IFvalue *valuePtr)
 #ifdef TCL_MODULE
     Tcl_ExecutePerLoop();
 #elif defined SHARED_MODULE
-    sh_ExecutePerLoop();
+    if (!run->writeOut)
+        sh_ExecutePerLoop();
 #endif
 
     return OK;
@@ -1037,9 +1053,21 @@ fileInit_pass2(runDesc *run)
     fprintf(run->fp, "%s:\n", run->binary ? "Binary" : "Values");
     fflush(run->fp);
 
-    /*  Allocate Row buffer  */
+    /* The column of each vector in a row: the reference first, then the
+       others in the order OUTpData() adds them. */
+    {
+        int col = 0;
+        if (run->refIndex != -1)
+            run->data[run->refIndex].col = col++;
+        for (i = 0; i < run->numData; i++)
+            if (run->data[i].outIndex != -1)
+                run->data[i].col = col++;
+    }
 
-    if (run->binary) {
+    /*  Allocate Row buffer (an ASCII file needs it only for the
+        vectors that are kept in memory too)  */
+
+    if (run->binary || run->runPlot) {
         rowbuflen = (size_t) (run->numData);
         if (run->isComplex)
             rowbuflen *= 2;
@@ -1066,22 +1094,22 @@ fileStartPoint(FILE *fp, bool bin, int num)
 static void
 fileAddRealValue(FILE *fp, bool bin, double value)
 {
-    if (bin)
-        rowbuf[column++] = value;
-    else
+    if (!bin)
         fprintf(fp, "\t%.*e\n", DOUBLE_PRECISION, value);
+    if (rowbuf)
+        rowbuf[column++] = value;
 }
 
 
 static void
 fileAddComplexValue(FILE *fp, bool bin, IFcomplex value)
 {
-    if (bin) {
-        rowbuf[column++] = value.real;
-        rowbuf[column++] = value.imag;
-    } else {
+    if (!bin)
         fprintf(fp, "\t%.*e,%.*e\n", DOUBLE_PRECISION, value.real,
                 DOUBLE_PRECISION, value.imag);
+    if (rowbuf) {
+        rowbuf[column++] = value.real;
+        rowbuf[column++] = value.imag;
     }
 }
 
@@ -1119,6 +1147,106 @@ fileEnd(runDesc *run)
 }
 
 
+/* Keeping part of a run that is written to a rawfile in memory.
+
+   `run <rawfile>` writes every point to the file and holds nothing in
+   memory, which is what makes long runs with many nodes possible. But
+   .measure and the event data of the run (eprvcd) work on a plot. So such
+   a run gets a plot too if the circuit has .measure lines or event
+   instances, with the scale and the vectors the .measure lines name; all
+   other vectors are only written. Not in batch mode (-b with -r), where
+   .measure is not evaluated, and not for interpolated output. */
+
+static bool
+keepsPlot(runDesc *run)
+{
+    if (ft_batchmode || interpolated)
+        return FALSE;
+    if (ft_curckt->ci_meas)
+        return TRUE;
+#ifdef XSPICE
+    if (run->circuit->evt && run->circuit->evt->counts.num_insts > 0)
+        return TRUE;
+#else
+    NG_IGNORE(run);
+#endif
+    return FALSE;
+}
+
+
+/* Does the text use the name as a whole word? */
+
+static bool
+usesName(const char *text, const char *name, size_t len)
+{
+    const char *s;
+
+    if (len == 0)
+        return FALSE;
+
+    for (s = text; *s; s++)
+        if (strncasecmp(s, name, len) == 0) {
+            char before = (s == text) ? ' ' : s[-1];
+            char after = s[len];
+            if (!isalnum_c(before) && before != '_' &&
+                !isalnum_c(after) && after != '_')
+                return TRUE;
+        }
+
+    return FALSE;
+}
+
+
+/* Is this vector kept in the plot of a run that writes to a rawfile?
+   The scale is, and every vector whose name a .measure line contains:
+   out for v(out), v1#branch for i(v1), @m1[id]. A line may get a vector
+   it does not need; it never misses one, since an expression has to
+   spell the name. A plot without a scale has a single point (op) and
+   is kept as it is. */
+
+static bool
+keepsVector(runDesc *run, dataDesc *dd)
+{
+    struct card *c;
+    size_t len = strlen(dd->name);
+    const char *branch = strstr(dd->name, "#branch");
+    size_t devlen = (branch && branch[7] == '\0') ? (size_t) (branch - dd->name) : 0;
+
+    if (run->refIndex == -1 || dd == &run->data[run->refIndex])
+        return TRUE;
+
+    for (c = ft_curckt->ci_meas; c; c = c->nextcard)
+        if (c->line && (usesName(c->line, dd->name, len) ||
+                        usesName(c->line, dd->name, devlen)))
+            return TRUE;
+
+    return FALSE;
+}
+
+
+/* Add the point that was just written to the kept vectors. */
+
+static void
+keepPoint(runDesc *run)
+{
+    int i;
+
+    for (i = 0; i < run->numData; i++) {
+        dataDesc *dd = &run->data[i];
+        if (!dd->vec)
+            continue;
+        if (run->isComplex) {
+            IFcomplex c;
+            c.real = rowbuf[2 * dd->col];
+            c.imag = rowbuf[2 * dd->col + 1];
+            plotAddComplexValue(dd, c);
+        } else {
+            plotAddRealValue(dd, rowbuf[dd->col]);
+        }
+    }
+}
+
+
 /* The plot maintenance routines. */
 
 static void
@@ -1146,6 +1274,9 @@ plotInit(runDesc *run)
     for (i = 0; i < run->numData; i++) {
         dataDesc *dd = &run->data[i];
         char *name;
+
+        if (run->writeOut && !keepsVector(run, dd))
+            continue;
 
         if (isdigit_c(dd->name[0]))
             name = tprintf("V(%s)", dd->name);
@@ -1624,7 +1755,8 @@ InterpFileAdd(runDesc *run, IFvalue *refValue, IFvalue *valuePtr)
 #ifdef TCL_MODULE
     Tcl_ExecutePerLoop();
 #elif defined SHARED_MODULE
-    sh_ExecutePerLoop();
+    if (!run->writeOut)
+        sh_ExecutePerLoop();
 #endif
     return(OK);
 }
