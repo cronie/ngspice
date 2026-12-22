@@ -2566,6 +2566,8 @@ eval_agauss(struct card *deck, char *fcn)
     struct card *card;
     double x, y, z, val;
     int skip_control = 0;
+    /* nominal run, see numparam/xpressn.c */
+    bool nominal = cp_getvar("mc_nominal", CP_BOOL, NULL, 0);
 
     card = deck->nextcard; /* skip title line */
     for (; card; card = card->nextcard) {
@@ -2650,6 +2652,9 @@ eval_agauss(struct card *deck, char *fcn)
                 tfree(midstr);
                 return;
             }
+
+            if (nominal)
+                val = x;
 
             new_line = tprintf("%s%g%s", begstr, val, contstr);
             tfree(card->line);

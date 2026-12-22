@@ -42,11 +42,18 @@ ternary_fcn(double conditional, double if_value, double else_value)
 }
 
 
+/* Nominal run: with the variable 'mc_nominal' set when a netlist is read,
+   agauss, gauss, aunif, unif and limit return their nominal value, also in
+   included files and model libraries. The nominal run of a Monte Carlo
+   analysis then needs no second copy of the netlist. */
+bool nupa_nominal = FALSE;
+
+
 static double
 agauss(double nominal_val, double abs_variation, double sigma)
 {
     double stdvar;
-    if (abs_variation <= 0 || sigma <= 0)
+    if (nupa_nominal || abs_variation <= 0 || sigma <= 0)
         return nominal_val;
     stdvar = abs_variation / sigma;
     return (nominal_val + stdvar * gauss1());
@@ -57,7 +64,7 @@ static double
 gauss(double nominal_val, double rel_variation, double sigma)
 {
     double stdvar;
-    if (rel_variation <= 0 || sigma <= 0)
+    if (nupa_nominal || rel_variation <= 0 || sigma <= 0)
         return nominal_val;
     stdvar = nominal_val * rel_variation / sigma;
     return (nominal_val + stdvar * gauss1());
@@ -67,6 +74,8 @@ gauss(double nominal_val, double rel_variation, double sigma)
 static double
 unif(double nominal_val, double rel_variation)
 {
+    if (nupa_nominal)
+        return nominal_val;
     return (nominal_val + nominal_val * rel_variation * drand());
 }
 
@@ -74,6 +83,8 @@ unif(double nominal_val, double rel_variation)
 static double
 aunif(double nominal_val, double abs_variation)
 {
+    if (nupa_nominal)
+        return nominal_val;
     return (nominal_val + abs_variation * drand());
 }
 
@@ -81,6 +92,8 @@ aunif(double nominal_val, double abs_variation)
 static double
 limit(double nominal_val, double abs_variation)
 {
+    if (nupa_nominal)
+        return nominal_val;
     return (nominal_val + (drand() > 0 ? abs_variation : -1. * abs_variation));
 }
 

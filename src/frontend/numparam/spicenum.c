@@ -38,6 +38,7 @@ extern bool ft_batchmode;
 
 /* number of parameter substitutions, available only after the substitution */
 extern long dynsubst; /* spicenum.c:144 */
+extern bool nupa_nominal; /* xpressn.c */
 
 /* number of lines in input deck */
 extern int dynmaxline; /* inpcom.c:1529 */
@@ -308,6 +309,7 @@ nupa_init(void)
     linecountS = 0;
     incontrolS = 0;
     placeholder = 0;
+    nupa_nominal = cp_getvar("mc_nominal", CP_BOOL, NULL, 0);
     dicoS = TMALLOC(dico_t, 1);
     initdico(dicoS);
 
