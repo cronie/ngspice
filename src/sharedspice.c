@@ -2256,15 +2256,23 @@ int sh_ExecutePerLoop(void)
     if (nodatawanted)
         return 2;
 
-    /* get the data of the last entry to the plot vector */
-    veclen = pl->pl_dvecs->v_length - 1;
-    /* safeguard against vectors with 0 length (e.g. @c1[i] during ac simulation) */
+    /* The index of the point that was just added, from the scale: a vector
+       without data in this analysis (e.g. @c1[i] during ac simulation) has
+       length 0, wherever it is in the list. */
+    d = pl->pl_scale ? pl->pl_scale : pl->pl_dvecs;
+    veclen = d->v_length - 1;
     if (veclen < 0)
         return 2;
     curvecvalsall->vecindex = veclen;
     for (d = pl->pl_dvecs, i = 0; d; d = d->v_next, i++) {
+        if (d->v_length <= veclen) {
+            /* no data for this vector */
+            curvecvalsall->vecsa[i]->is_complex = FALSE;
+            curvecvalsall->vecsa[i]->creal = 0.;
+            curvecvalsall->vecsa[i]->cimag = 0.;
+        }
         /* test if real */
-        if (d->v_flags & VF_REAL) {
+        else if (d->v_flags & VF_REAL) {
             curvecvalsall->vecsa[i]->is_complex = FALSE;
 //          testval = d->v_realdata[veclen];
             curvecvalsall->vecsa[i]->creal = d->v_realdata[veclen];
