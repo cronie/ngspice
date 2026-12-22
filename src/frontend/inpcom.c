@@ -5208,6 +5208,102 @@ struct dependency {
 };
 
 
+/* The parameters of inp_sort_params() by name: the index of the last
+   definition of each name, plus one (0 is 'not found'). A netlist with
+   thousands of parameters (a PDK library) is then sorted in linear time,
+   where comparing every parameter with every other one took most of the
+   time needed to read it. */
+static NGHASHPTR param_index;
+
+
+static int param_index_find(const char *name)
+{
+    return (int) (intptr_t) nghash_find(param_index, (void *) name) - 1;
+}
+
+
+/* TRUE if the name is made of alphanumeric characters and '_' only, so
+   that search_plain_identifier() can find it only as a whole word */
+static bool plain_identifier(const char *name)
+{
+    if (!*name)
+        return FALSE;
+    for (; *name; name++)
+        if (*name != '_' && !isalnum_c(*name))
+            return FALSE;
+    return TRUE;
+}
+
+
+static int compare_int(const void *a, const void *b)
+{
+    return *(const int *) a - *(const int *) b;
+}
+
+
+/* The parameters the value of deps[j] names, as a NULL-terminated list
+   in the order of their definition (what the search of every parameter
+   name in every value gave) */
+static void inp_param_dependencies(struct dependency *deps, int j,
+        const int *odd, int num_odd)
+{
+    int *found = NULL, num_found = 0, size = 0, i, ind = 0;
+    char *s = deps[j].param_str;
+
+    /* each word of the value that is a parameter name */
+    while (*s) {
+        char *e = s, keep;
+        int k;
+        while (*e == '_' || isalnum_c(*e))
+            e++;
+        if (e == s) {
+            s++;
+            continue;
+        }
+        keep = *e;
+        *e = '\0';
+        k = param_index_find(s);
+        *e = keep;
+        s = e;
+        if (k >= 0 && k != j) {
+            if (num_found == size) {
+                size = size ? 2 * size : 16;
+                found = TREALLOC(int, found, size);
+            }
+            found[num_found++] = k;
+        }
+    }
+
+    /* names that are not plain words are searched as before */
+    for (i = 0; i < num_odd; i++)
+        if (odd[i] != j && search_plain_identifier(deps[j].param_str,
+                    deps[odd[i]].param_name)) {
+            if (num_found == size) {
+                size = size ? 2 * size : 16;
+                found = TREALLOC(int, found, size);
+            }
+            found[num_found++] = odd[i];
+        }
+
+    if (num_found > 1)
+        qsort(found, (size_t) num_found, sizeof(int), compare_int);
+
+    for (i = 0; i < num_found; i++) {
+        if (i > 0 && found[i] == found[i - 1])
+            continue;
+        deps[j].depends_on[ind++] = deps[found[i]].param_name;
+        if (ind == DEPENDSON) {
+            fprintf(stderr, "Error in netlist: Too many parameter dependencies (> %d)\n", ind);
+            fprintf(stderr, "    Please check your netlist.\n");
+            controlled_exit(EXIT_BAD);
+        }
+        deps[j].depends_on[ind] = NULL;
+    }
+
+    tfree(found);
+}
+
+
 static int inp_get_param_level(
         int param_num, struct dependency *deps, int num_params)
 {
@@ -5235,11 +5331,9 @@ static int inp_get_param_level(
 
     for (i = 0; deps[param_num].depends_on[i]; i++) {
 
-        for (k = 0; k < num_params; k++)
-            if (deps[param_num].depends_on[i] == deps[k].param_name)
-                break;
+        k = param_index_find(deps[param_num].depends_on[i]);
 
-        if (k >= num_params) {
+        if (k < 0 || k >= num_params) {
             fprintf(stderr,
                     "ERROR: unable to find dependency parameter for %s!\n",
                     deps[param_num].param_name);
@@ -5475,6 +5569,7 @@ static void inp_sort_params(struct card *param_cards,
     struct card *c;
     int skipped;
     int arr_size;
+    int *odd, num_odd;
 
     struct dependency *deps;
 
@@ -5508,33 +5603,25 @@ static void inp_sort_params(struct card *param_cards,
     // param list is ordered as defined in netlist
 
     skipped = 0;
-    for (i = 0; i < num_params; i++) {
-        for (j = i + 1; j < num_params; j++)
-            if (strcmp(deps[i].param_name, deps[j].param_name) == 0)
-                break;
-        if (j < num_params) {
+    param_index = nghash_init(arr_size > 16 ? arr_size : 16);
+    nghash_unique(param_index, TRUE);
+    for (i = num_params - 1; i >= 0; i--)
+        if (nghash_insert(param_index, deps[i].param_name,
+                    (void *) (intptr_t) (i + 1))) {
+            /* defined again further down */
             deps[i].skip = 1;
             skipped++;
         }
-    }
 
+    /* the parameters each value depends on */
+    odd = TMALLOC(int, arr_size > 0 ? arr_size : 1);
+    num_odd = 0;
     for (i = 0; i < num_params; i++)
-        if (!deps[i].skip) {
-            char *param = deps[i].param_name;
-            for (j = 0; j < num_params; j++)
-                if (j != i &&
-                        search_plain_identifier(deps[j].param_str, param)) {
-                    for (ind = 0; deps[j].depends_on[ind]; ind++)
-                        ;
-                    deps[j].depends_on[ind++] = param;
-                    if (ind == DEPENDSON) {
-                        fprintf(stderr, "Error in netlist: Too many parameter dependencies (> %d)\n", ind);
-                        fprintf(stderr, "    Please check your netlist.\n");
-                        controlled_exit(EXIT_BAD);
-                    }
-                    deps[j].depends_on[ind] = NULL;
-                }
-        }
+        if (!deps[i].skip && !plain_identifier(deps[i].param_name))
+            odd[num_odd++] = i;
+    for (j = 0; j < num_params; j++)
+        inp_param_dependencies(deps, j, odd, num_odd);
+    tfree(odd);
 
     max_level = 0;
     for (i = 0; i < num_params; i++) {
@@ -5556,6 +5643,9 @@ static void inp_sort_params(struct card *param_cards,
                 line_free_x(deps[j].card, FALSE);
                 deps[j].card = NULL;
             }
+
+    nghash_free(param_index, NULL, NULL);
+    param_index = NULL;
 
     num_params -= skipped;
     if (ind != num_params) {
