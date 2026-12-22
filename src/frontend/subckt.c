@@ -75,6 +75,7 @@ Modified: 2000 AlansFixes
 #include "variable.h"
 
 #include "numparam/numpaif.h"
+#include "ngspice/inpdefs.h"
 
 extern void line_free_x(struct card *deck, bool recurse);
 extern int get_number_terminals(char* c);
@@ -90,6 +91,9 @@ extern void tprint(struct card* deck);
 
 struct subs;
 static struct card *doit(struct card *deck, wordlist *modnames);
+static void bins_find(struct card *deck);
+static bool bin_is_unused(struct card *c, int pos);
+static void bins_free(void);
 static int translate(struct card *deck, char *formal, int flen, char *actual,
 		char *scname, const char *subname, struct subs *subs,
 		wordlist const *modnames);
@@ -371,14 +375,26 @@ inp_subcktexpand(struct card *deck) {
 
     /* the NUMPARAM final line translation pass */
     nupa_signal(NUPASUBDONE);
-    for (c = deck; c; c = c->nextcard)
-        /* 'param' .meas statements can have dependencies on measurement values */
-        /* need to skip evaluating here and evaluate after other .meas statements */
-        if (ciprefix(".meas", c->line) && strstr(c->line, "param")) {
-            ;
-        } else {
-            nupa_eval(c);
+    bins_find(deck);
+    {
+        int pos = 0;
+        for (c = deck; c; c = c->nextcard) {
+            pos++;
+            /* 'param' .meas statements can have dependencies on measurement values */
+            /* need to skip evaluating here and evaluate after other .meas statements */
+            if (*c->line == '.' && ciprefix(".meas", c->line) && strstr(c->line, "param")) {
+                ;
+            } else if (bin_is_unused(c, pos)) {
+                /* no instance selects this bin: do not evaluate, parse and
+                   keep its parameters */
+                tfree(c->line);
+                c->line = copy("* unused model bin");
+            } else {
+                nupa_eval(c);
+            }
         }
+    }
+    bins_free();
 
 #ifdef TRACE
     fprintf(stderr, "Numparams converted deck:\n");
@@ -394,6 +410,280 @@ inp_subcktexpand(struct card *deck) {
     nupa_signal(NUPAEVALDONE);
 
     return (deck);  /* return the spliced deck.  */
+}
+
+
+/* ----------------------------------------------------------------------
+ * Unused model bins
+ *
+ * A PDK may define a MOS device as a subcircuit that holds the instance and
+ * all bins of its model (.model name.0, name.1, ... with lmin, lmax, wmin,
+ * wmax; sky130 has 63 per device). Every instance of the device then gets
+ * its own copy of all bins, although it selects one of them by its length
+ * and width (INPgetModBin). Evaluating the parameter expressions of the
+ * other bins, parsing them and searching through them was most of the time
+ * needed to read a netlist with many transistors.
+ *
+ * With the variable 'drop_unused_bins' set when the netlist is read, a bin
+ * is dropped before its parameters are evaluated when all of this holds:
+ *  - only MOS instances name the model, and nothing names the bin itself,
+ *  - these instances are evaluated already (they come before the bin),
+ *  - the limits of the bin are plain numbers,
+ *  - none of the instances selects the bin, by the test INPgetModBin makes.
+ * Otherwise the bin is kept.
+ *
+ * The instance gets the bin it gets without this, with the same parameter
+ * values. It is not the default because the statistical functions (agauss
+ * and others) in the dropped bins are not evaluated any more: a netlist
+ * that uses them draws other random numbers for the same seed, so a Monte
+ * Carlo run gives another sample of the same distribution.
+ * ---------------------------------------------------------------------- */
+
+struct bin_dev {
+    struct card *card;  /* a MOS instance that names the model */
+    int pos;            /* its position in the deck */
+    int state;          /* of sizes: BIN_UNREAD or what INPbinSizes() gave */
+    double sizes[4];
+};
+
+#define BIN_UNREAD 2
+
+struct bin_use {
+    struct bin_dev *dev;
+    int num, size;
+    bool keep;          /* named by something else: keep every bin */
+};
+
+/* The value of option scale while the circuit is parsed, if inp.c could
+   tell (inp_bin_scale_known). Bins are selected by scaled sizes. */
+bool inp_bin_scale_known = FALSE;
+double inp_bin_scale = 1;
+
+struct bin_limits {
+    char *text;         /* the .model line after its name */
+    size_t len;
+    double limits[4];
+    bool ok;
+};
+
+static NGHASHPTR bin_uses;   /* model name without .<bin> -> struct bin_use */
+static NGHASHPTR bin_cache;  /* source line of a .model -> struct bin_limits */
+
+
+/* the end of the name 'name.<digits>' without its bin number, or NULL */
+static char *
+bin_suffix(char *name, char *end)
+{
+    char *p = end;
+    while (p > name && isdigit_c(p[-1]))
+        p--;
+    if (p == end || p - 1 <= name || p[-1] != '.')
+        return NULL;
+    return p - 1;
+}
+
+
+/* the name on a .model line: begin and end */
+static char *
+model_name(char *line, char **end)
+{
+    char *s = skip_ws(skip_non_ws(line));
+    *end = skip_non_ws(s);
+    return s;
+}
+
+
+static struct bin_use *
+bin_use_find(char *begin, char *end)
+{
+    struct bin_use *use;
+    char keep = *end;
+    *end = '\0';
+    use = (struct bin_use *) nghash_find(bin_uses, begin);
+    *end = keep;
+    return use;
+}
+
+
+static void
+bins_find(struct card *deck)
+{
+    struct card *c;
+    int pos = 0, num = 0;
+
+    bin_uses = bin_cache = NULL;
+
+    INPbinsRemoved(FALSE, 1);
+
+    if (!inp_bin_scale_known || !cp_getvar("drop_unused_bins", CP_BOOL, NULL, 0))
+        return;
+
+    /* the binned models */
+    for (c = deck; c; c = c->nextcard)
+        if (*c->line == '.' && ciprefix(".model", c->line)) {
+            char *end, *name = model_name(c->line, &end);
+            char *dot = bin_suffix(name, end);
+            if (dot) {
+                char keep = *dot;
+                if (!bin_uses) {
+                    bin_uses = nghash_init(1024);
+                    nghash_unique(bin_uses, TRUE);
+                }
+                *dot = '\0';
+                if (!nghash_find(bin_uses, name)) {
+                    nghash_insert(bin_uses, name, TMALLOC(struct bin_use, 1));
+                    num++;
+                }
+                *dot = keep;
+            }
+        }
+
+    if (!bin_uses)
+        return;
+
+    bin_cache = nghash_init(1024);
+    nghash_unique(bin_cache, TRUE);
+
+    /* who names them */
+    for (c = deck; c; c = c->nextcard) {
+        char *s = c->line;
+        pos++;
+        if (*s == '*' || (*s == '.' && ciprefix(".model", s)))
+            continue;
+        while (*s) {
+            char *e;
+            struct bin_use *use;
+            while (*s && strchr(" \t\r=(),", *s))
+                s++;
+            for (e = s; *e && !strchr(" \t\r=(),", *e); e++)
+                ;
+            if (e == s)
+                break;
+            use = bin_use_find(s, e);
+            if (use) {
+                if (*c->line == 'm') {
+                    if (use->num == use->size) {
+                        use->size = use->size ? 2 * use->size : 2;
+                        use->dev = TREALLOC(struct bin_dev, use->dev, use->size);
+                    }
+                    use->dev[use->num].card = c;
+                    use->dev[use->num].pos = pos;
+                    use->dev[use->num++].state = BIN_UNREAD;
+                } else {
+                    use->keep = TRUE;
+                }
+            } else {
+                char *dot = bin_suffix(s, e);
+                if (dot && (use = bin_use_find(s, dot)) != NULL)
+                    use->keep = TRUE;
+            }
+            s = e;
+        }
+    }
+}
+
+
+/* The limits of the bin on this .model line. All instances of a subcircuit
+   copy the same line, so they are read once per line of the source and
+   found again by comparing the text. */
+static bool
+bin_limits(struct card *c, char *text, double limits[4])
+{
+    char key[64];
+    size_t len = strlen(text);
+    struct bin_limits *lim;
+
+    snprintf(key, sizeof(key), "%d %p", c->linenum_orig, (void *) c->linesource);
+    lim = (struct bin_limits *) nghash_find(bin_cache, key);
+
+    if (lim && (lim->len != len || memcmp(lim->text, text, len) != 0)) {
+        /* another text from the same source line: read it by itself */
+        return INPbinLimits(text, limits);
+    }
+
+    if (!lim) {
+        lim = TMALLOC(struct bin_limits, 1);
+        lim->text = copy(text);
+        lim->len = len;
+        lim->ok = INPbinLimits(text, lim->limits);
+        nghash_insert(bin_cache, key, lim);
+    }
+
+    memcpy(limits, lim->limits, sizeof(lim->limits));
+    return lim->ok;
+}
+
+
+static bool
+bin_is_unused(struct card *c, int pos)
+{
+    char *name, *end, *dot;
+    struct bin_use *use;
+    double limits[4];
+    int i;
+
+    if (!bin_uses || *c->line != '.' || !ciprefix(".model", c->line))
+        return FALSE;
+
+    name = model_name(c->line, &end);
+    dot = bin_suffix(name, end);
+    if (!dot)
+        return FALSE;
+
+    use = bin_use_find(name, dot);
+    if (!use || use->keep || use->num == 0)
+        return FALSE;
+
+    for (i = 0; i < use->num; i++)
+        if (use->dev[i].pos >= pos)
+            return FALSE; /* an instance that is not evaluated yet */
+
+    if (!bin_limits(c, end, limits))
+        return FALSE;
+
+    for (i = 0; i < use->num; i++) {
+        struct bin_dev *dev = &use->dev[i];
+        if (dev->state == BIN_UNREAD)
+            dev->state = INPbinSizes(dev->card->line, inp_bin_scale, dev->sizes);
+        if (dev->state < 0)
+            return FALSE; /* its size is not known */
+        if (dev->state > 0 &&
+                (INPbinHolds(limits, dev->sizes[0], dev->sizes[1]) ||
+                 INPbinHolds(limits, dev->sizes[2], dev->sizes[3])))
+            return FALSE; /* it may select this bin */
+    }
+
+    INPbinsRemoved(TRUE, inp_bin_scale);
+    return TRUE;
+}
+
+
+static void
+bin_use_free(void *data)
+{
+    struct bin_use *use = (struct bin_use *) data;
+    tfree(use->dev);
+    tfree(use);
+}
+
+
+static void
+bin_limits_free(void *data)
+{
+    struct bin_limits *lim = (struct bin_limits *) data;
+    tfree(lim->text);
+    tfree(lim);
+}
+
+
+static void
+bins_free(void)
+{
+    if (bin_uses)
+        nghash_free(bin_uses, bin_use_free, NULL);
+    if (bin_cache)
+        nghash_free(bin_cache, bin_limits_free, NULL);
+    bin_uses = bin_cache = NULL;
 }
 
 

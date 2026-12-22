@@ -293,6 +293,11 @@ create_model(CKTcircuit *ckt, INPmodel *modtmp, INPtables *tab)
 }
 
 
+/* A value that numparam has not filled in yet */
+#define NUPA_PLACEHOLDER "numparm__"
+
+static bool unevaluated; /* parse_line() met such a value */
+
 static bool
 parse_line(char *line, char *tokens[], int num_tokens, double values[], bool found[])
 {
@@ -306,6 +311,8 @@ parse_line(char *line, char *tokens[], int num_tokens, double values[], bool fou
 
         if (get_index != -1) {
             int error;
+            if (strncmp(line, NUPA_PLACEHOLDER, sizeof(NUPA_PLACEHOLDER) - 1) == 0)
+                unevaluated = TRUE;
             values[get_index] = INPevaluate(&line, &error, 1);
             found[get_index] = TRUE;
             get_index = -1;
@@ -345,34 +352,21 @@ in_range(double value, double min, double max)
 }
 
 
-char *
-INPgetModBin(CKTcircuit *ckt, char *name, INPmodel **model, INPtables *tab, char *line)
+static char *model_tokens[] = { "lmin", "lmax", "wmin", "wmax" };
+
+
+/* The length and width a MOS instance line selects its model bin with.
+   FALSE if they are not on the line: no bin is selected then. */
+static bool
+bin_size(char *line, double scale, int wnflag, double *length, double *width)
 {
-    INPmodel    *modtmp;
-    struct binnode *bin;
-    double       l, w, lmin, lmax, wmin, wmax;
     double       parse_values[4];
     bool         parse_found[4];
     static char *instance_tokens[] = { "l", "w", "nf", "wnflag" };
-    static char *model_tokens[]    = { "lmin", "lmax", "wmin", "wmax" };
-    double       scale;
-    int          wnflag;
-
-    if (!cp_getvar("scale", CP_REAL, &scale, 0))
-        scale = 1;
-
-    if (!cp_getvar("wnflag", CP_NUM, &wnflag, 0)) {
-        if (newcompat.spe || newcompat.hs)
-            wnflag = 1;
-        else
-            wnflag = 0;
-    }
-
-    *model = NULL;
 
     /* read W and L. If not on the instance line, leave */
     if (!parse_line(line, instance_tokens, 2, parse_values, parse_found))
-        return NULL;
+        return FALSE;
 
     /* This is for reading nf. If nf is not available, set to 1 if in HSPICE or Spectre compatibility mode */
     if (!parse_line(line, instance_tokens, 3, parse_values, parse_found)) {
@@ -394,8 +388,104 @@ INPgetModBin(CKTcircuit *ckt, char *name, INPmodel **model, INPtables *tab, char
     }
 
 
-    l = parse_values[0] * scale;
-    w = parse_values[1] / parse_values[2] * scale;
+    *length = parse_values[0] * scale;
+    *width = parse_values[1] / parse_values[2] * scale;
+
+    return TRUE;
+}
+
+
+/* The limits lmin, lmax, wmin, wmax of a binned .model line.
+   FALSE if it has none, or if one of them is an expression that numparam
+   has not evaluated yet. */
+int
+INPbinLimits(char *line, double limits[4])
+{
+    bool found[4], ok;
+
+    unevaluated = FALSE;
+    ok = parse_line(line, model_tokens, 4, limits, found);
+    return ok && !unevaluated;
+}
+
+
+/* The length and width the MOS instance on this (evaluated) line selects
+   its bin with, as INPgetModBin() reads them: sizes[0..1] with wnflag 0,
+   sizes[2..3] with wnflag 1, which may not be known yet.
+   Returns 1, or 0 if the instance selects no bin (no l and w), or -1 if a
+   value is not evaluated yet. */
+int
+INPbinSizes(char *line, double scale, double sizes[4])
+{
+    int wnflag;
+
+    if (strstr(line, NUPA_PLACEHOLDER))
+        return -1;
+
+    for (wnflag = 0; wnflag <= 1; wnflag++) {
+        unevaluated = FALSE;
+        if (!bin_size(line, scale, wnflag, &sizes[2 * wnflag], &sizes[2 * wnflag + 1]))
+            return 0;
+        if (unevaluated)
+            return -1;
+    }
+
+    return 1;
+}
+
+
+/* The test of INPgetModBin(): a bin with these limits takes this size */
+int
+INPbinHolds(const double limits[4], double l, double w)
+{
+    return in_range(l, limits[0], limits[1]) && in_range(w, limits[2], limits[3]);
+}
+
+
+/* Unused bins were removed from the netlist (subckt.c) for this scale */
+static bool bins_removed = FALSE;
+static double bins_removed_scale = 1;
+
+void
+INPbinsRemoved(int removed, double scale)
+{
+    bins_removed = removed ? TRUE : FALSE;
+    bins_removed_scale = scale;
+}
+
+
+char *
+INPgetModBin(CKTcircuit *ckt, char *name, INPmodel **model, INPtables *tab, char *line)
+{
+    INPmodel    *modtmp;
+    struct binnode *bin;
+    double       l, w, lmin, lmax, wmin, wmax;
+    double       parse_values[4];
+    bool         parse_found[4];
+    double       scale;
+    int          wnflag;
+
+    if (!cp_getvar("scale", CP_REAL, &scale, 0))
+        scale = 1;
+
+    if (!cp_getvar("wnflag", CP_NUM, &wnflag, 0)) {
+        if (newcompat.spe || newcompat.hs)
+            wnflag = 1;
+        else
+            wnflag = 0;
+    }
+
+    *model = NULL;
+
+    if (bins_removed && scale != bins_removed_scale) {
+        fprintf(stderr, "Error: option scale is %g now, but unused model bins were removed for %g.\n"
+                        "    Please report this, and do not set 'drop_unused_bins'.\n",
+                scale, bins_removed_scale);
+        controlled_exit(EXIT_BAD);
+    }
+
+    if (!bin_size(line, scale, wnflag, &l, &w))
+        return NULL;
 
     for (bin = binned_models(name); bin; bin = bin->next) {
 

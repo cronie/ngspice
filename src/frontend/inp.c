@@ -54,6 +54,7 @@ void create_circbyline(char *line, bool reset, bool lastline);
 static bool doedit(char *filename);
 static void dotifeval(struct card *deck);
 static void eval_agauss(struct card *deck, char *fcn);
+static bool future_scale(struct card *options, double *scale);
 static wordlist *inp_savecurrents(struct card *deck, struct card *options,
         wordlist *wl, wordlist *controls);
 static void recifeval(struct card *pdeck);
@@ -930,6 +931,7 @@ inp_spsource(FILE *fp, bool comfile, char *filename, bool intfile)
             /* Parsing the circuit 4.
                This is the next major step:
                Expand subcircuit macros and substitute numparams.*/
+            inp_bin_scale_known = future_scale(options, &inp_bin_scale);
             if (!cp_getvar("nosubckt", CP_BOOL, NULL, 0))
                 if ((deck->nextcard = inp_subcktexpand(deck->nextcard)) == NULL) {
                     line_free(realdeck, TRUE);
@@ -2679,6 +2681,80 @@ struct mlist {
     bool used;
     bool checked;
 };
+
+/* The value the variable 'scale' will have while the circuit is parsed
+   (inp_dodeck), where model bins are selected by scaled sizes. FALSE if
+   that is not certain. Used to drop unused bins during the subcircuit
+   expansion, see subckt.c. */
+static bool
+future_scale(struct card *options, double *scale)
+{
+    struct circ *ckt = ft_curckt;
+    struct card *c, *line = NULL, *lists[2];
+    struct variable *vars, *v, *found = NULL;
+    wordlist *wl;
+    bool set, interactive;
+    int i, num = 0;
+
+    /* A variable that is set now is found first then, too. The variables
+       of the circuit loaded before do not count. */
+    ft_curckt = NULL;
+    set = cp_getvar("scale", CP_REAL, scale, 0);
+    ft_curckt = ckt;
+    if (set)
+        return TRUE;
+
+    /* Otherwise it will come from an option line */
+    lists[0] = options;
+    lists[1] = com_options;
+    for (i = 0; i < 2; i++)
+        for (c = lists[i]; c; c = c->nextcard) {
+            char *s;
+            for (s = c->line; *s; s++)
+                if (ciprefix("scal", s)) {
+                    num++;
+                    line = c;
+                    break;
+                }
+        }
+
+    *scale = 1;
+    if (num == 0)
+        return TRUE;
+    if (num > 1)
+        return FALSE;
+
+    /* read that line as inp_dodeck() will */
+    interactive = cp_interactive;
+    cp_interactive = FALSE;
+    wl = cp_lexer(skip_non_ws(line->line));
+    cp_interactive = interactive;
+    if (!wl || !wl->wl_word || !*wl->wl_word) {
+        wl_free(wl);
+        return TRUE;
+    }
+    vars = cp_setparse(wl);
+    wl_free(wl);
+
+    num = 0;
+    for (v = vars; v; v = v->va_next)
+        if (eq(v->va_name, "scale")) {
+            num++;
+            found = v;
+        }
+
+    set = TRUE;
+    if (num == 1 && found->va_type == CP_REAL)
+        *scale = found->va_real;
+    else if (num == 1 && found->va_type == CP_NUM)
+        *scale = (double) found->va_num;
+    else if (num != 0)
+        set = FALSE;
+
+    free_struct_variable(vars);
+    return set;
+}
+
 
 #ifdef REM_UNUSED
 /* Finally get rid of unused MOS models */

@@ -11,4 +11,8 @@ struct card *inp_deckcopy(struct card *deck);
 struct card *inp_deckcopy_oc(struct card *deck);
 struct card *inp_deckcopy_ln(struct card *deck);
 
+/* unused model bins, see subckt.c */
+extern bool inp_bin_scale_known;
+extern double inp_bin_scale;
+
 #endif
