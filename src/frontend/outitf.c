@@ -1117,11 +1117,23 @@ fileAddComplexValue(FILE *fp, bool bin, IFcomplex value)
 static void
 fileEndPoint(FILE *fp, bool bin)
 {
+    static time_t flushed;
+    time_t now;
+
     /*  write row buffer to file  */
     /* otherwise the data has already been written */
 
     if (bin)
         fwrite(rowbuf, sizeof(double), rowbuflen, fp);
+
+    /* A program that reads the file while the run goes on (to show its
+       progress) sees every point within a second, however little a
+       point adds to the buffer. */
+    now = time(NULL);
+    if (now != flushed) {
+        flushed = now;
+        fflush(fp);
+    }
 }
 
 
