@@ -23,6 +23,15 @@
 #include <string.h>
 #include <sys/types.h>
 
+#ifdef USE_OMP
+#include <omp.h>
+/* With fewer instances of a model than this they are evaluated
+   on the calling thread. A team of threads per evaluation costs a few
+   microseconds: lost time for the one instance of a behavioural model, a
+   gain from three transistors of a compact model on (measured on 8 cores). */
+#define OSDI_OMP_MIN_INSTANCES 3
+#endif
+
 #define NUM_SIM_PARAMS 10
 char *sim_params[NUM_SIM_PARAMS + 1] = {
     "iniLim", "gmin", "gdev", "tnom", 
@@ -186,6 +195,29 @@ extern int OSDIload(GENmodel *inModel, CKTcircuit *ckt) {
 #ifdef USE_OMP
   int ret = OK;
 
+  int n_inst = 0;
+  if (omp_get_max_threads() > 1) {
+    for (gen_model = inModel; gen_model && n_inst < OSDI_OMP_MIN_INSTANCES;
+         gen_model = gen_model->GENnextModel) {
+      for (gen_inst = gen_model->GENinstances;
+           gen_inst && n_inst < OSDI_OMP_MIN_INSTANCES;
+           gen_inst = gen_inst->GENnextInstance) {
+        n_inst++;
+      }
+    }
+  }
+
+  if (n_inst < OSDI_OMP_MIN_INSTANCES) {
+    for (gen_model = inModel; gen_model; gen_model = gen_model->GENnextModel) {
+      void *model = osdi_model_data(gen_model);
+
+      for (gen_inst = gen_model->GENinstances; gen_inst;
+           gen_inst = gen_inst->GENnextInstance) {
+        eval(descr, gen_inst, osdi_instance_data(entry, gen_inst),
+             osdi_extra_instance_data(entry, gen_inst), model, &sim_info);
+      }
+    }
+  } else
   /* use openmp 3.0 tasks to parallelize linked list transveral */
 #pragma omp parallel
 #pragma omp single
