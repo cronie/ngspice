@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ngspice with performance fixes, by ASIC Inventor</title>
+<meta name="description" content="A fork of the ngspice circuit simulator with faster loading of large model libraries and less overhead per time point, maintained by ASIC Inventor.">
+<style>
+  body { font: 17px/1.6 system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1.25rem; color: #1c1c1c; background: #fff; }
+  h1 { font-size: 1.7rem; line-height: 1.25; }
+  h2 { font-size: 1.15rem; margin-top: 2rem; }
+  code { font-size: 0.92em; background: #f1f1f1; padding: 0.1em 0.3em; border-radius: 3px; }
+  a { color: #0b57d0; }
+  @media (prefers-color-scheme: dark) { body { color: #e6e6e6; background: #151515; } code { background: #2a2a2a; } a { color: #8ab4f8; } }
+</style>
+</head>
+<body>
+<h1>ngspice, with performance fixes</h1>
+<p>A fork of <a href="https://ngspice.sourceforge.io/">ngspice</a>, the open-source SPICE circuit simulator, maintained by <a href="https://asicinventor.com">ASIC Inventor</a>.</p>
+<p><a href="https://asicinventor.com">ASIC Inventor</a> is an end-to-end platform for ASIC design, currently in development. It runs its circuit simulations on this build.</p>
+
+<h2>What is different</h2>
+<p>The <code>asicinventor-46</code> branch is ngspice 46 plus a few fixes:</p>
+<ul>
+  <li>Large model libraries and netlists load faster, for example the SkyWater sky130 PDK.</li>
+  <li>Less overhead per time point in long transient simulations, also with Verilog-A (OSDI) models and Verilog co-simulation.</li>
+  <li>A switch for the nominal run of a Monte Carlo analysis (<code>set mc_nominal</code>).</li>
+  <li>A switch that skips the model bins no transistor selects (<code>set drop_unused_bins</code>), for netlists with thousands of transistors.</li>
+</ul>
+<p>Without the two switches, simulation results are the same as with ngspice 46. The commit log describes each fix and what was measured.</p>
+
+<h2>Source</h2>
+<p>The code is on GitHub: <a href="https://github.com/cronie/ngspice">github.com/cronie/ngspice</a>. Build it as upstream: run <code>./autogen.sh</code>, then follow <code>INSTALL</code>.</p>
+
+<h2>Upstream and license</h2>
+<p>The <code>master</code> branch follows ngspice's own repository on SourceForge. Please report bugs in ngspice itself to the ngspice project. The license is unchanged from ngspice.</p>
+</body>
+</html>
