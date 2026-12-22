@@ -430,6 +430,36 @@ done:
 }
 
 
+/* A second header for a vector: its own name and links, the data of the
+   original. `write` builds a plot of such headers for raw_write(), which
+   only reads the data; a copy of the data would double the memory of the
+   plot at the moment it is written. Whoever frees it has to clear its
+   data pointers first. */
+static struct dvec *
+vec_share(struct dvec *v, char *name)
+{
+    struct dvec *nv = dvec_alloc(name, v->v_type,
+                                 (short) (v->v_flags & ~VF_PERMANENT),
+                                 v->v_length,
+                                 isreal(v) ? (void *) v->v_realdata
+                                           : (void *) v->v_compdata);
+
+    nv->v_minsignal = v->v_minsignal;
+    nv->v_maxsignal = v->v_maxsignal;
+    nv->v_gridtype = v->v_gridtype;
+    nv->v_plottype = v->v_plottype;
+    nv->v_rlength = v->v_rlength;
+    nv->v_defcolor = v->v_defcolor;
+    nv->v_numdims = v->v_numdims;
+    (void) memcpy(nv->v_dims, v->v_dims,
+                  (size_t) v->v_numdims * sizeof *v->v_dims);
+    nv->v_plot = v->v_plot;
+    nv->v_scale = v->v_scale;
+
+    return nv;
+}
+
+
 /* Write out some data into a ngspice raw file with 'write filename expr'.
  * If vectors (expr) from various plots are selected, they are written
  * out as seperate plots.  In any case, we have to be sure to write out
@@ -527,12 +557,10 @@ com_write(wordlist *wl)
         for (d = vecs; d; d = d->v_link2) {
             if (d->v_plot == tpl) {
                 char *basename = vec_basename(d);
-                vv = vec_copy(d);
                 /* Note that since we are building a new plot
                  * we don't want to vec_new this one...
                  */
-                txfree(vv->v_name);
-                vv->v_name = basename;
+                vv = vec_share(d, basename);
 
                 if (end)
                     end->v_next = vv;
@@ -552,7 +580,7 @@ com_write(wordlist *wl)
          * present if nobody uses it.
          */
         if (!scalefound) {
-            newplot.pl_scale = vec_copy(tpl->pl_scale);
+            newplot.pl_scale = vec_share(tpl->pl_scale, copy(tpl->pl_scale->v_name));
             newplot.pl_scale->v_next = newplot.pl_dvecs;
             newplot.pl_dvecs = newplot.pl_scale;
         }
@@ -569,7 +597,7 @@ com_write(wordlist *wl)
                             break;
                     if (!vv) {
                         /* We have to grab it... */
-                        vv = vec_copy(d->v_scale);
+                        vv = vec_share(d->v_scale, copy(d->v_scale->v_name));
                         vv->v_next = newplot.pl_dvecs;
                         newplot.pl_dvecs = vv;
                         scalefound = TRUE;
@@ -587,6 +615,9 @@ com_write(wordlist *wl)
         for (vv = newplot.pl_dvecs; vv;) {
             struct dvec *next_vv = vv->v_next;
             vv->v_plot = NULL;
+            /* the data belongs to the vector this one was made from */
+            vv->v_realdata = NULL;
+            vv->v_compdata = NULL;
             vec_free(vv);
             vv = next_vv;
         }
