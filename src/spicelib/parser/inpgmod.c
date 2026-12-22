@@ -41,6 +41,101 @@ static int INPfindParm(char *name, IFparm *table, int numParms);
 extern INPmodel *modtab;
 extern NGHASHPTR modtabhash;
 
+/* The binned models (`<name>.<digits>') by <name>, each list in
+   the order of modtab. INPgetModBin() went through all models for every MOS
+   instance. With a PDK whose transistor subcircuits hold their own binned
+   models (sky130: some 60 per transistor) that takes minutes for a few
+   thousand transistors. */
+struct binnode {
+    INPmodel *model;
+    struct binnode *next;
+};
+
+struct binlist {
+    struct binnode *first, *last;
+};
+
+static NGHASHPTR bin_index = NULL;
+static INPmodel *bin_index_modtab = NULL; /* modtab when the index was built */
+
+static void
+free_binlist(void *data)
+{
+    struct binlist *list = (struct binlist *) data;
+    struct binnode *node = list->first, *next;
+
+    for (; node; node = next) {
+        next = node->next;
+        tfree(node);
+    }
+    tfree(list);
+}
+
+/* forget the index: called when the models are deleted (INPkillMods) */
+void
+INPbinIndexReset(void)
+{
+    if (bin_index) {
+        nghash_free(bin_index, free_binlist, NULL);
+        bin_index = NULL;
+    }
+    bin_index_modtab = NULL;
+}
+
+/* the models `name.<digits>', in the order of modtab */
+static struct binnode *
+binned_models(char *name)
+{
+    struct binlist *list;
+
+    /* models are added at the front of modtab, and another circuit has another
+       modtab: the index is valid as long as modtab is the same model */
+    if (!bin_index || bin_index_modtab != modtab) {
+        INPmodel *m;
+
+        INPbinIndexReset();
+        bin_index = nghash_init(NGHASH_MIN_SIZE);
+        nghash_unique(bin_index, TRUE);
+        bin_index_modtab = modtab;
+
+        for (m = modtab; m; m = m->INPnextModel) {
+            char *mname = (char *) m->INPmodName;
+            char *dot = strrchr(mname, '.');
+            char *p, *base;
+            struct binnode *node;
+
+            if (!dot || !dot[1])
+                continue;
+            for (p = dot + 1; *p; p++)
+                if (!isdigit_c(*p))
+                    break;
+            if (*p)
+                continue;
+
+            base = copy_substring(mname, dot);
+            list = (struct binlist *) nghash_find(bin_index, base);
+            if (!list) {
+                list = TMALLOC(struct binlist, 1);
+                list->first = list->last = NULL;
+                nghash_insert(bin_index, base, list);
+            }
+            tfree(base);
+
+            node = TMALLOC(struct binnode, 1);
+            node->model = m;
+            node->next = NULL;
+            if (list->last)
+                list->last->next = node;
+            else
+                list->first = node;
+            list->last = node;
+        }
+    }
+
+    list = (struct binlist *) nghash_find(bin_index, name);
+    return list ? list->first : NULL;
+}
+
 
 static IFparm *
 find_model_parameter(const char *name, IFdevice *device)
@@ -254,6 +349,7 @@ char *
 INPgetModBin(CKTcircuit *ckt, char *name, INPmodel **model, INPtables *tab, char *line)
 {
     INPmodel    *modtmp;
+    struct binnode *bin;
     double       l, w, lmin, lmax, wmin, wmax;
     double       parse_values[4];
     bool         parse_found[4];
@@ -301,10 +397,9 @@ INPgetModBin(CKTcircuit *ckt, char *name, INPmodel **model, INPtables *tab, char
     l = parse_values[0] * scale;
     w = parse_values[1] / parse_values[2] * scale;
 
-    for (modtmp = modtab; modtmp; modtmp = modtmp->INPnextModel) {
+    for (bin = binned_models(name); bin; bin = bin->next) {
 
-        if (model_name_match(name, modtmp->INPmodName) < 2)
-            continue;
+        modtmp = bin->model;
 
         /* skip if not binnable */
         if (modtmp->INPmodType != INPtypelook("BSIM3") &&

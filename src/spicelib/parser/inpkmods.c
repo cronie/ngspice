@@ -13,11 +13,14 @@ Author: 1985 Thomas L. Quarles, 2023 Holger Vogt
 
 extern INPmodel* modtab;
 extern NGHASHPTR modtabhash;
+extern void INPbinIndexReset(void);
 
 void INPkillMods(void)
 {
     INPmodel* modtmp;
     INPmodel* prev = NULL;
+
+    INPbinIndexReset();
 
     for (modtmp = modtab; modtmp != NULL; modtmp = modtmp->INPnextModel) {
         if (prev)
