@@ -747,7 +747,17 @@ OUTpData(runDesc *plotPtr, IFvalue *refValue, IFvalue *valuePtr)
                     continue;
                 }
 
-                if (run->data[i].type == IF_REAL)
+                if (run->data[i].type == IF_REAL && run->isComplex) {
+                    /* A real value in a complex plot (@q1[gm] in an ac
+                       analysis) takes the two columns every value of the
+                       row has; as a single one it shifted the values
+                       after it. */
+                    IFcomplex c;
+                    c.real = val.rValue;
+                    c.imag = 0.0;
+                    fileAddComplexValue(run->fp, run->binary, c);
+                }
+                else if (run->data[i].type == IF_REAL)
                     fileAddRealValue(run->fp, run->binary, val.rValue);
                 else if (run->data[i].type == IF_COMPLEX)
                     fileAddComplexValue(run->fp, run->binary, val.cValue);
