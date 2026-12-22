@@ -10,6 +10,7 @@ The `asicinventor-46` branch is ngspice 46 plus a few fixes:
 
 - Large model libraries and netlists load faster, for example the SkyWater sky130 PDK.
 - Less overhead per time point in long transient simulations, also with Verilog-A (OSDI) models and Verilog co-simulation.
+- `.measure` works for a run that writes its results to a rawfile (`run <rawfile>`): a long run with many saved vectors then needs memory only for the vectors it measures. Fixes for such rawfiles after `resume` and in ac analyses, and `write` no longer copies the data.
 - A switch for the nominal run of a Monte Carlo analysis (`set mc_nominal`).
 - A switch that skips the model bins no transistor selects (`set drop_unused_bins`), for netlists with thousands of transistors.
 
