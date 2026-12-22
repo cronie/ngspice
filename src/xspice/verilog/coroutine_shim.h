@@ -66,82 +66,76 @@ static void cr_yield_to_spice(struct cr_ctx *ctx) {
     SwitchToFiber(ctx->spice_fiber);
 }
 
-#else // Pthreads
+#else // ucontext
 
 #include <dlfcn.h>
+#include <errno.h>
 #include <signal.h>
+#include <stdint.h>
+#include <sys/mman.h>
+
+#define CR_STACK_SIZE ((size_t)16 * 1024 * 1024) // Reserved, used on demand.
 
 static void cr_yield_to_sim(struct cr_ctx *ctx) {
-    int err;
+    if (swapcontext(&ctx->spice_uc, &ctx->cosim_uc))
+        fail("swapcontext (sim)", errno);
+}
 
-    err = pthread_cond_signal(&ctx->cosim_cond);
-    if (err)
-        fail("pthread_cond_signal (sim)", err);
-    err = pthread_cond_wait(&ctx->spice_cond, &ctx->mutex);
-    if (err)
-        fail("pthread_cond_wait (spice)", err);
+static void cr_start(unsigned int lo, unsigned int hi) {
+    struct cr_ctx *ctx;
+
+    ctx = (struct cr_ctx *)(((uintptr_t)hi << 32) | (uintptr_t)lo);
+    ctx->fn(ctx->data); // Does not return: it yields to spice for ever.
 }
 
 static void cr_init(struct cr_ctx *ctx, void *(*fn)(void *), void *data) {
-    int err;
+    uintptr_t p = (uintptr_t)ctx;
 
-    /* Create pthread apparatus. */
+    ctx->fn = fn;
+    ctx->data = data;
+    ctx->stack_size = CR_STACK_SIZE;
+    ctx->stack = mmap(NULL, ctx->stack_size, PROT_READ | PROT_WRITE,
+                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (ctx->stack == MAP_FAILED)
+        fail("mmap (co-simulator stack)", errno);
+    if (getcontext(&ctx->cosim_uc))
+        fail("getcontext", errno);
+    ctx->cosim_uc.uc_stack.ss_sp = ctx->stack;
+    ctx->cosim_uc.uc_stack.ss_size = ctx->stack_size;
+    ctx->cosim_uc.uc_link = &ctx->spice_uc;
 
-    err = pthread_mutex_init(&ctx->mutex, NULL);
-    if (err)
-        fail("pthread_mutex_init", err);
-    err = pthread_cond_init(&ctx->spice_cond, NULL);
-    if (!err)
-        err = pthread_cond_init(&ctx->cosim_cond, NULL);
-    if (err)
-        fail("pthread_cond_init", err);
+    /* Signals that are handled with longjump() in signal_handler.c
+     * must be blocked while the co-simulator's stack is in use.
+     */
 
-    /* Start the cosimulator thread and wait for it to be ready. */
+    sigaddset(&ctx->cosim_uc.uc_sigmask, SIGINT);
+    sigaddset(&ctx->cosim_uc.uc_sigmask, SIGFPE);
+    sigaddset(&ctx->cosim_uc.uc_sigmask, SIGTTIN);
+    sigaddset(&ctx->cosim_uc.uc_sigmask, SIGTTOU);
+    sigaddset(&ctx->cosim_uc.uc_sigmask, SIGTSTP);
+    sigaddset(&ctx->cosim_uc.uc_sigmask, SIGCONT);
+    makecontext(&ctx->cosim_uc, (void (*)(void))cr_start, 2,
+                (unsigned int)(p & 0xffffffffu), (unsigned int)(p >> 32));
 
-    pthread_mutex_lock(&ctx->mutex);
-    err = pthread_create(&ctx->thread, NULL, fn, data);
-    if (err)
-        fail("pthread_create", err);
-    err = pthread_cond_wait(&ctx->spice_cond, &ctx->mutex);
-    if (err)
-        fail("pthread_cond_wait", err);
+    /* Start the cosimulator and wait for it to be ready. */
+
+    cr_yield_to_sim(ctx);
 }
 
 static void cr_safety(void) {
-    sigset_t set;
-
-    /* Signals that are handled with longjump() in signal_handler.c
-     * must be blocked to prevent threads sharing a stack.
-     */
-
-    sigemptyset(&set);
-    sigaddset(&set, SIGINT);
-    sigaddset(&set, SIGFPE);
-    sigaddset(&set, SIGTTIN);
-    sigaddset(&set, SIGTTOU);
-    sigaddset(&set, SIGTSTP);
-    sigaddset(&set, SIGCONT);
-    pthread_sigmask(SIG_BLOCK, &set, NULL);
+    /* Done by the signal mask of the co-simulator's context. */
 }
 
 static void cr_cleanup(struct cr_ctx *ctx) {
-    /* For now, just cancel the cosimulator thread.
-     * It should be in pthread_cond_wait() and will go quickly.
-     */
+    /* The co-simulator is suspended in cr_yield_to_spice(): drop its stack. */
 
-    pthread_cancel(ctx->thread);
-    pthread_mutex_unlock(&ctx->mutex);
-    pthread_cond_signal(&ctx->cosim_cond); // Make it run
-    pthread_join(ctx->thread, NULL);       // Wait for it.
-    pthread_cond_destroy(&ctx->spice_cond);
-    pthread_cond_destroy(&ctx->cosim_cond);
-    pthread_mutex_destroy(&ctx->mutex);
+    munmap(ctx->stack, ctx->stack_size);
+    ctx->stack = NULL;
 }
 
 static void cr_yield_to_spice(struct cr_ctx *ctx) {
-    pthread_cond_signal(&ctx->spice_cond);
-    pthread_cond_wait(&ctx->cosim_cond, &ctx->mutex);
+    swapcontext(&ctx->cosim_uc, &ctx->spice_uc);
 }
-#endif /* pthread code. */
+#endif /* ucontext code. */
 #endif // _COSIM_COROUTINE_SHIM_H_
 

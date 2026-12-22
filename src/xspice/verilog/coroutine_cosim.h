@@ -14,15 +14,12 @@ static void cr_yield_to_spice(struct cr_ctx *ctx) {
 
 #define cr_init(X) /* All initialisation was done in the primary fiber. */
 #else
-/* On a Unix-like OS pthreads are used to give libvvp its own stack. */
+/* On a Unix-like OS libvvp runs on its own stack in the caller's thread. */
 
 static void cr_yield_to_spice(struct cr_ctx *ctx) {
-    pthread_cond_signal(&ctx->spice_cond);
-    pthread_cond_wait(&ctx->cosim_cond, &ctx->mutex);
+    swapcontext(&ctx->cosim_uc, &ctx->spice_uc);
 }
 
-static void cr_init(struct cr_ctx *ctx) {
-    pthread_mutex_lock(&ctx->mutex);
-}
+#define cr_init(X) /* All initialisation was done by the shim. */
 #endif
 #endif // _COSIM_COROUTINE_SIM_H_
