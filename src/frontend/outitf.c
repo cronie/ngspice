@@ -556,7 +556,10 @@ OUTpD_memory(runDesc *run, IFvalue *refValue, IFvalue *valuePtr)
 {
     int i, n = run->numData;
 
-    if (!cp_getvar("no_mem_check", CP_BOOL, NULL, 0)) {
+    /* Once every 1024 points instead of for every point (this
+       reads /proc/meminfo, a quarter of the time of a small transient) */
+    if ((run->pointCount & 1023) == 1 &&
+            !cp_getvar("no_mem_check", CP_BOOL, NULL, 0)) {
         /* Estimate the required memory */
         size_t memrequ = (size_t)n * vlength2delta(0) * sizeof(double);
         size_t memavail = getAvailableMemorySize();
