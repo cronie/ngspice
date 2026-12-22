@@ -81,6 +81,13 @@ static struct library {
 
 static int num_libraries;
 
+/* Set by read_a_lib() for the library file it is about to read.
+   inp_read() then leaves the .include lines inside the library's section
+   definitions (`.lib <name>' .. `.endl') alone, and expand_section_ref()
+   reads them when a section is first used. Without this every include of
+   every section is read (all process corners of a PDK), to use only one. */
+static bool lib_lazy_includes = FALSE;
+
 struct names {
     char *names[N_SUBCKT_W_PARAMS];
     int num_names;
@@ -551,6 +558,53 @@ static struct card *find_section_definition(struct card *c, char *name)
     return NULL;
 }
 
+/* `.lib <section-name>': the start of a library section definition
+   (the same rule as in find_section_definition()) */
+static bool is_section_definition(char *line)
+{
+    char *s = skip_non_ws(line);
+    while (isspace_c(*s) || isquote(*s))
+        s++;
+    if (!*s)
+        return FALSE;
+    while (*s && !isspace_c(*s) && !isquote(*s))
+        s++;
+    while (isspace_c(*s) || isquote(*s))
+        s++;
+    return !*s;
+}
+
+
+/* Read the include file of an .include line that inp_read() left in a
+   library section, and insert its lines after that line. Returns `c', so
+   that the caller goes on with the lines inserted. */
+static struct card *expand_lazy_include(struct card *c, struct library *lib)
+{
+    char *text = tprintf("%s\n", c->line);
+    FILE *fp = fmemopen(text, strlen(text), "r");
+    struct card *newcards, *last;
+
+    if (!fp) {
+        fprintf(cp_err, "Error: could not read %s\n", c->line);
+        controlled_exit(EXIT_FAILURE);
+    }
+
+    /* a one line file with the .include: inp_read() does the rest */
+    newcards = inp_read(fp, 1, lib->habitat, lib->realpath, FALSE, FALSE).cc;
+    fclose(fp);
+    txfree(text);
+
+    c->line[0] = '*';
+    if (newcards) {
+        for (last = newcards; last->nextcard; last = last->nextcard)
+            ;
+        last->nextcard = c->nextcard;
+        c->nextcard = newcards;
+    }
+    return c;
+}
+
+
 static struct library *read_a_lib(const char *y, const char *dir_name)
 {
     char *yy, *y_resolved;
@@ -594,6 +648,7 @@ static struct library *read_a_lib(const char *y, const char *dir_name)
         lib->realpath = copy(yy);
         lib->habitat = ngdirname(yy);
 
+        lib_lazy_includes = TRUE;
         lib->deck =
             inp_read(newfp, 1 /*dummy*/, lib->habitat, lib->realpath, FALSE, FALSE).cc;
 
@@ -1341,11 +1396,15 @@ static struct inp_read_t inp_read(FILE* fp, int call_depth, const char* dir_name
     static int is_control = 0; /* We are reading from a .control section */
 
     bool found_end = FALSE, shell_eol_continuation = FALSE;
+    /* reading a library file itself (not the files it includes) */
+    bool lazy_includes = lib_lazy_includes, in_section = FALSE;
     static bool biaswarn = FALSE;
     static bool hdlwarn = FALSE;
 #ifdef CIDER
     static int in_cider_model = 0;
 #endif
+
+    lib_lazy_includes = FALSE;
 
     if (intfile)
         sourcelineinfo = copy("circbyline");
@@ -1472,8 +1531,17 @@ static struct inp_read_t inp_read(FILE* fp, int call_depth, const char* dir_name
             tfree(buffer);
             continue;
         }
-        /* now handle .include statements */
-        if (ciprefix(".include", buffer) || ciprefix(".inc", buffer)) {
+        if (lazy_includes) {
+            if (ciprefix(".endl", buffer))
+                in_section = FALSE;
+            else if (ciprefix(".lib", buffer) && is_section_definition(buffer))
+                in_section = TRUE;
+        }
+
+        /* now handle .include statements (those in a library section are
+           read by expand_section_ref() when the section is used) */
+        if (!in_section &&
+            (ciprefix(".include", buffer) || ciprefix(".inc", buffer))) {
 
             char* y = NULL;
             char* s;
@@ -3932,7 +4000,9 @@ static struct card *expand_section_ref(struct card *c, const char *dir_name)
             for (; t; t = t->nextcard) {
                 if (ciprefix(".endl", t->line))
                     break;
-                if (ciprefix(".lib", t->line))
+                if (ciprefix(".inc", t->line))
+                    t = expand_lazy_include(t, lib);
+                else if (ciprefix(".lib", t->line))
                     t = expand_section_ref(t, lib->habitat);
             }
             if (!t) {
