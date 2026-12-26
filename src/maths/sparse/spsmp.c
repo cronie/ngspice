@@ -509,6 +509,30 @@ SMPfindElt(SMPmatrix *eMatrix, int Row, int Col, int CreateIfMissing)
     return (SMPelement *)Element;
 }
 
+/*
+ * SMPzeroRows()
+ *
+ * Zero every row whose number is set in Rows, in one pass over the matrix. Columns set in
+ * Keep (branch currents) stay as they are; HasKept tells which of the rows have one.
+ */
+void
+SMPzeroRows (SMPmatrix *eMatrix, const char *Rows, const char *Keep, char *HasKept)
+{
+    MatrixPtr Matrix = eMatrix->SPmatrix ;
+    ElementPtr Element ;
+    int Col, Row, Size = SMPmatSize (eMatrix) ;
+
+    for (Col = 1 ; Col <= Size ; Col++)
+        for (Element = Matrix->FirstInCol [Matrix->ExtToIntColMap [Col]] ; Element ; Element = Element->NextInCol) {
+            Row = Matrix->IntToExtRowMap [Element->Row] ;
+            if (!Rows [Row]) continue ;
+            if (Keep [Col])
+                HasKept [Row] = 1 ;
+            else
+                Element->Real = 0.0 ;
+        }
+}
+
 /* XXX The following should probably be implemented in spUtils */
 
 /*

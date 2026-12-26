@@ -25,7 +25,7 @@ Modified: 2000 AlansFixes
 /* gtri - end - wbk - 11/26/90 */
 #endif
 
-static int ZeroNoncurRow(SMPmatrix *matrix, CKTnode *nodes, int rownum);
+static char *ZeroNoncurRows(CKTcircuit *ckt, int ic);
 
 // #define PER_DEVICE_STATS
 int
@@ -121,10 +121,10 @@ CKTload(CKTcircuit *ckt)
         /* consider doing nodeset & ic assignments */
         if (ckt->CKTmode & (MODEINITJCT | MODEINITFIX)) {
             /* do nodesets */
+            char *current = ZeroNoncurRows(ckt, 0);
             for (node = ckt->CKTnodes; node; node = node->next) {
                 if (node->nsGiven) {
-                    if (ZeroNoncurRow(ckt->CKTmatrix, ckt->CKTnodes,
-                                      node->number)) {
+                    if (current[node->number]) {
                         ckt->CKTrhs[node->number] = 1.0e10 * node->nodeset *
                                                       ckt->CKTsrcFact;
                         *(node->ptr) = 1e10;
@@ -142,12 +142,13 @@ CKTload(CKTcircuit *ckt)
                      */
                 }
             }
+            FREE(current);
         }
         if ((ckt->CKTmode & MODETRANOP) && (!(ckt->CKTmode & MODEUIC))) {
+            char *current = ZeroNoncurRows(ckt, 1);
             for (node = ckt->CKTnodes; node; node = node->next) {
                 if (node->icGiven) {
-                    if (ZeroNoncurRow(ckt->CKTmatrix, ckt->CKTnodes,
-                                      node->number)) {
+                    if (current[node->number]) {
                         /* Original code:
                          ckt->CKTrhs[node->number] += 1.0e10 * node->ic;
                         */
@@ -170,6 +171,7 @@ CKTload(CKTcircuit *ckt)
                      */
                 }
             }
+            FREE(current);
         }
     }
     /* SMPprint(ckt->CKTmatrix, stdout); if you want to debug, this is a
@@ -179,23 +181,23 @@ CKTload(CKTcircuit *ckt)
     return(OK);
 }
 
-static int
-ZeroNoncurRow(SMPmatrix *matrix, CKTnode *nodes, int rownum)
+/* Zero the rows of all nodes with an initial condition (or a nodeset), except for branch currents.
+ * Returns which rows have a branch current, by row number. One pass over the matrix: looking
+ * every node's row up column by column took minutes with thousands of initial conditions. */
+static char *
+ZeroNoncurRows(CKTcircuit *ckt, int ic)
 {
-    CKTnode     *n;
-    double      *x;
-    int         currents;
+    int size = SMPmatSize(ckt->CKTmatrix) + 1;
+    char *rows = TMALLOC(char, size), *current = TMALLOC(char, size), *found = TMALLOC(char, size);
+    CKTnode *n;
 
-    currents = 0;
-    for (n = nodes; n; n = n->next) {
-        x = (double *) SMPfindElt(matrix, rownum, n->number, 0);
-        if (x) {
-            if (n->type == SP_CURRENT)
-                currents = 1;
-            else
-                *x = 0.0;
-        }
+    for (n = ckt->CKTnodes; n; n = n->next) {
+        if (n->number < 1 || n->number >= size) continue;
+        rows[n->number] = (char) (ic ? n->icGiven : n->nsGiven);
+        current[n->number] = (char) (n->type == SP_CURRENT);
     }
-
-    return currents;
+    SMPzeroRows(ckt->CKTmatrix, rows, current, found);
+    FREE(rows);
+    FREE(current);
+    return found;
 }

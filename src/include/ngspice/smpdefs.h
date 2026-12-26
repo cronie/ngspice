@@ -79,6 +79,7 @@ void SMPgetError( SMPmatrix *, int *, int *);
 int SMPcProdDiag( SMPmatrix *, SPcomplex *, int *);
 int SMPcDProd(SMPmatrix *Matrix, SPcomplex *pMantissa, int *pExponent);
 SMPelement * SMPfindElt( SMPmatrix *, int , int , int );
+void SMPzeroRows( SMPmatrix *, const char *, const char *, char * );
 int SMPcZeroCol(SMPmatrix *Matrix, int Col);
 int SMPcAddCol(SMPmatrix *Matrix, int Accum_Col, int Addend_Col);
 int SMPzeroRow(SMPmatrix *Matrix, int Row);
